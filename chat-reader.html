@@ -440,7 +440,36 @@
     }
     flush();
   }
+  // ---- 豆包「迁移记录」格式识别：[用户]：xxx / [🍐黎••深 - 恋与深空]：xxx ----
+  var DBLINE = /^\s*[\[【]([^\]】\n]{1,40})[\]】]\s*[:：]\s*/;
+  function cleanSpeaker(n){
+    n = String(n).split(/\s+[-－—]\s+/)[0];
+    if (/用户|我$/.test(n)) return '用户';
+    var cjk = n.replace(/[^\u4e00-\u9fa5·]/g, '').replace(/·/g, '');
+    return cjk || n.trim();
+  }
+  function doubaoToPlain(text){
+    var lines = text.split('\n'), out = [], cur = null;
+    function flush(){ if (cur && cur.text.trim()) out.push('[' + cur.who + ']\n' + cur.text.trim()); cur = null; }
+    for (var i = 0; i < lines.length; i++){
+      var m = lines[i].match(DBLINE);
+      if (m){
+        flush();
+        cur = { who: cleanSpeaker(m[1]), text: lines[i].slice(m[0].length) };
+      } else if (cur){
+        cur.text += '\n' + lines[i];
+      }
+    }
+    flush();
+    return out.join('\n\n');
+  }
+  function looksLikeDoubao(text){
+    var hits = 0, ls = text.split('\n');
+    for (var i = 0; i < ls.length && hits < 4; i++){ if (DBLINE.test(ls[i])) hits++; }
+    return hits >= 3;
+  }
   function parse(text){
+    if (looksLikeDoubao(text)) text = doubaoToPlain(text);
     var out = [], last = 0, m;
     function plain(chunk){
       chunk = chunk.replace(/<\/?bubble>/gi,'').replace(/<\/?narration>/gi,'').replace(/<\/?scenario>/gi,'');
@@ -1164,9 +1193,24 @@
 
   /* ========== 档案 ========== */
   function fillProfileSelects(){
-    var opts = profiles.map(function(p){ return '<option value="'+p.id+'">'+String(p.name).replace(/[<>&]/g,'').slice(0,30)+'</option>'; }).join('');
-    $('profSel').innerHTML = opts || '<option value="">（无档案）</option>';
-    $('profSel2').innerHTML = opts || '<option value="">（无档案）</option>';
+    // 按名字前缀分组： "秦彻·2025上" → 组「秦彻」
+    var groups = {}, order = [];
+    profiles.forEach(function(p){
+      var nm = String(p.name || '');
+      var g = nm.split(/[·\/\-—_（(]/)[0].trim() || '其他';
+      if (!groups[g]){ groups[g] = []; order.push(g); }
+      groups[g].push(p);
+    });
+    var opts = order.map(function(g){
+      var inner = groups[g].map(function(p){
+        var label = String(p.name).replace(/[<>&]/g,'').slice(0,30);
+        return '<option value="'+p.id+'">'+label+'</option>';
+      }).join('');
+      return groups[g].length > 1 ? ('<optgroup label="'+g.replace(/[<>&"]/g,'')+'">'+inner+'</optgroup>') : inner;
+    }).join('');
+    if (!opts) opts = '<option value="">（无档案）</option>';
+    $('profSel').innerHTML = opts;
+    $('profSel2').innerHTML = opts;
     if (cur){ $('profSel').value = cur.id; $('profSel2').value = cur.id; }
   }
 
@@ -1346,8 +1390,13 @@
     if (!f) return;
     var fr = new FileReader();
     fr.onload = function(){
-      if (!cur) newProfile(f.name.replace(/\.txt$/i,''));
-      appendToProfile(String(fr.result || ''), items.length === 0);
+      var raw = String(fr.result || '');
+      var asNew = !cur || items.length === 0;
+      if (!asNew){
+        asNew = confirm('这个文件要【新建一个档案】吗？\n\n确定 = 新建档案（推荐）\n取消 = 追加到当前「' + cur.name + '」');
+      }
+      if (asNew) newProfile(f.name.replace(/\.txt$/i,''));
+      appendToProfile(raw, items.length === 0);
     };
     fr.readAsText(f, 'utf-8');
   };
